@@ -72,9 +72,13 @@ def cf_port_notice_text(notices):
             parts.append(f"{name} 端口已迁 {n['from']}→{n['to']}（CF 可用端口）")
         else:
             parts.append(f"{name} 未迁到 {n['to']}：{n['reason']}，保留 {n['from']}")
-    return ("；".join(parts)
+    text = ("；".join(parts)
             + "。订阅链接已变，请在客户端更新订阅；云控制台安全列表"
               "记得放行 TCP 2086/2087。")
+    if any(n["key"] == "httpupgrade" for n in notices):
+        text += ("v2rayN 用户请对 VLESS HTTPUpgrade 协议选 sing-box 内核"
+                 "（Xray 新版已弃用 HTTPUpgrade）。")
+    return text
 
 
 def load_settings(data_dir: Path):
