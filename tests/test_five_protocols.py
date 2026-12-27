@@ -42,6 +42,10 @@ class HttpUpgradeTests(unittest.TestCase):
         y = sg.clash_yaml(s)
         self.assertIn("v2ray-http-upgrade: true", y)
         self.assertIn("fingerprint: AA:BB", y)
+        # ALPN 三处钉 http/1.1：入站 TLS、订阅链接、Clash YAML
+        self.assertEqual(inb["tls"]["alpn"], ["http/1.1"])
+        self.assertIn("alpn=http/1.1", link)
+        self.assertIn("alpn: [http/1.1]", y)
 
     def test_old_settings_without_httpupgrade_fields(self):
         s = sg.default_settings("203.0.113.10")

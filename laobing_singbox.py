@@ -17,7 +17,7 @@ PROTOCOLS = [
     # key, 显示名, 默认出口, 默认端口
     ("vless", "VLESS Reality", "home", 21001),
     ("vmess", "VMess WS", "home", 2086),
-    ("hy2", "Hysteria2", "direct", 443),
+    ("hy2", "Hysteria2", "direct", 21003),
     ("tuic", "TUIC5", "home", 21004),
     ("anytls", "AnyTLS", "home", 21005),
     ("httpupgrade", "VLESS HTTPUpgrade", "direct", 2087),
@@ -25,13 +25,6 @@ PROTOCOLS = [
     ("socks", "SOCKS5", "home", 21006),
 ]
 EXIT_LABEL = {"direct": "直连极速", "home": "家宽"}
-
-# Hysteria2 Brutal 带宽声明（Mbps）：服务端入站与订阅链接必须同时带，
-# 缺一端就回落 BBR、跑不出 Brutal 的抗丢包吞吐（2026-12-22 美国机实测：
-# 两端都没带时 Hy2 只有约 13 MB/s）。数值是声明上限而非限速，
-# 客户端实际带宽更低时可在客户端节点里改小，避免 Brutal 过冲丢包。
-HY2_UP_MBPS = 100
-HY2_DOWN_MBPS = 500
 
 # 能套 CF 的两条协议默认走 CF 代理端口（VMess 明文 WS=2086 HTTP 口、
 # HTTPUpgrade TLS=2087 HTTPS 口），装完加橙云域名即可套优选，不用改端口。
@@ -165,7 +158,6 @@ def build_config(s, listen="0.0.0.0"):
             "type": "hysteria2", "tag": "in-hy2", "listen": listen,
             "listen_port": s["ports"]["hy2"],
             "users": [{"password": s["password"]}], "tls": dict(tls),
-            "up_mbps": HY2_DOWN_MBPS, "down_mbps": HY2_UP_MBPS,
         })
     if s["enabled"]["tuic"]:
         inbounds.append({
@@ -189,7 +181,9 @@ def build_config(s, listen="0.0.0.0"):
             "listen_port": s["ports"].get("httpupgrade", 2087),
             "users": [{"uuid": s["uuid"]}],
             "transport": {"type": "httpupgrade", "path": "/httpupgrade"},
-            "tls": dict(tls),
+            # ALPN 显式钉 http/1.1：HTTPUpgrade 是 HTTP/1.1 升级握手，
+            # 协商成 h2 客户端直接握手失败（真机不通后加固，勿删）
+            "tls": dict(tls, alpn=["http/1.1"]),
         })
 
 
@@ -266,8 +260,7 @@ def share_links(s):
         else:
             q = f"sni={tls_sni}" + ("&insecure=1" if tls_insecure else "")
         links["hy2"] = (f"hysteria2://{pw}@{tls_host}:{s['ports']['hy2']}"
-                        f"?{q}&upmbps={HY2_UP_MBPS}&downmbps={HY2_DOWN_MBPS}"
-                        f"#{node_name('hy2', s)}")
+                        f"?{q}#{node_name('hy2', s)}")
     if s["enabled"]["tuic"]:
         q = ("congestion_control=bbr&udp_relay_mode=native"
              f"&alpn=h3&sni={tls_sni}"
@@ -283,9 +276,9 @@ def share_links(s):
         # 正规证书不带 insecure。host=TLS SNI，套 CF 时用户改地址+Host+SNI。
         pin = str(s.get("tls_pin_sha256") or "")
         if tls_insecure and pin:
-            q = f"security=tls&sni={tls_sni}&fp=chrome&insecure=0&pinSHA256={pin}"
+            q = f"security=tls&sni={tls_sni}&fp=chrome&alpn=http/1.1&insecure=0&pinSHA256={pin}"
         else:
-            q = f"security=tls&sni={tls_sni}&fp=chrome" + ("&insecure=1" if tls_insecure else "")
+            q = f"security=tls&sni={tls_sni}&fp=chrome&alpn=http/1.1" + ("&insecure=1" if tls_insecure else "")
         links["httpupgrade"] = (
             f"vless://{u}@{tls_host}:{s['ports'].get('httpupgrade', 2087)}"
             f"?encryption=none&{q}&type=httpupgrade&host={tls_sni}"
@@ -328,9 +321,7 @@ def clash_yaml(s):
     if s["enabled"]["hy2"]:
         lines += [f"  - name: {node_name('hy2', s)}", "    type: hysteria2",
                   f"    server: {tls_host}", f"    port: {s['ports']['hy2']}",
-                  f"    password: {pw}", f"    sni: {tls_sni}",
-                  f'    up: "{HY2_UP_MBPS} Mbps"',
-                  f'    down: "{HY2_DOWN_MBPS} Mbps"']
+                  f"    password: {pw}", f"    sni: {tls_sni}"]
         if tls_insecure and s.get("tls_pin_sha256"):
             lines.append(f"    fingerprint: {s['tls_pin_sha256']}")
         elif tls_insecure:
@@ -356,6 +347,7 @@ def clash_yaml(s):
                   f"    port: {s['ports'].get('httpupgrade', 2087)}",
                   f"    uuid: {u}", "    network: ws", "    tls: true",
                   "    udp: true", f"    servername: {tls_sni}",
+                  "    alpn: [http/1.1]",
                   "    client-fingerprint: chrome", "    ws-opts:",
                   "      path: /httpupgrade",
                   "      v2ray-http-upgrade: true",
