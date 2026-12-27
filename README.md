@@ -14,7 +14,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/zjh012600/laobing-homeip/main/
 
 支持 Ubuntu/Debian、amd64/arm64。安装时问一句域名（回车跳过），
 装完打印面板 HTTPS 地址（随机路径）与随机账号密码（只显示一次）。
-云厂商安全列表需放行 TCP 80/8443/21001/21002/21005、UDP 443/21004（Hy2 默认 UDP 443，云控制台务必放行）。
+云厂商安全列表需放行 TCP 80/8443/21001/2086/2087/21005、UDP 443/21004（Hy2 默认 UDP 443，云控制台务必放行）。
 
 ## 卖点（实测）
 

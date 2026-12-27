@@ -24,8 +24,8 @@ if [ "$DRY_RUN" = "1" ]; then
   say "(dry-run) 删除 iptables/ufw 中 laobing-homeip 端口规则"
 else
   if command -v ufw >/dev/null 2>&1; then
-    for p in 80 8443 21001 21002 21005 21006; do ufw delete allow "$p/tcp" >/dev/null 2>&1 || true; done
-    for p in 443 21003 21004 21006; do ufw delete allow "$p/udp" >/dev/null 2>&1 || true; done
+    for p in 80 8443 21001 21002 21005 21006 21007 2086 2087; do ufw delete allow "$p/tcp" >/dev/null 2>&1 || true; done
+    for p in 21003 21004 21006; do ufw delete allow "$p/udp" >/dev/null 2>&1 || true; done
   fi
   while iptables -D INPUT -m comment --comment laobing-homeip -j ACCEPT 2>/dev/null; do :; done || true
 fi

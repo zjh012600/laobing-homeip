@@ -4241,7 +4241,7 @@ INDEX_HTML = r"""<!doctype html>
       .lb-standby-row>:nth-child(7){order:7;display:block;text-align:left}
       .lb-standby-row>:nth-child(8),.lb-standby-row>:nth-child(9){
         order:8;flex:1 1 0;width:auto;min-height:44px}
-      /* 五协议 / 手动节点卡片式 */
+      /* 六协议 / 手动节点卡片式 */
       .lb-proto-row,.lb-manual-row{display:flex;flex-wrap:wrap;align-items:center;
         gap:7px 8px;padding:12px;margin-bottom:10px;border:1px solid #c9def5;
         border-radius:12px;background:#f7fbff;min-height:0}
@@ -4690,7 +4690,7 @@ INDEX_HTML = r"""<!doctype html>
     <div class="node-head"><h2>云上老兵 · 家宽版</h2><button class="quiet" type="button" onclick="lbLoad()">刷新</button></div>
     <div id="lb_warn" style="display:none;background:#c62828;color:#fff;padding:10px;border-radius:8px;margin:8px 0"></div>
     <div id="lb_cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;padding:8px 0"></div>
-    <div id="lb_block_protos"><h3>五协议节点 · 逐协议出口切换</h3><div id="lb_protos"></div></div>
+    <div id="lb_block_protos"><h3>六协议节点 · 逐协议出口切换</h3><div id="lb_protos"></div></div>
     <div id="lb_block_lineup"><h3>首发阵容</h3><div id="lb_standby"></div></div>
     <div id="lb_block_settings"><h3>代理设置</h3>
     <form id="lb_settings" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
@@ -4910,7 +4910,8 @@ async function lbLoad(poll){
   window.lbPortDirty=window.lbPortDirty||{};
   document.getElementById('lb_protos').innerHTML = d.protocols.map(p=>
     `<div class="lb-proto-row"><b>${p.name}</b>${p.exit==='direct'?'<span class="lb-badge lb-red">直连极速 · 机房 IP</span>':'<span class="lb-badge lb-green">家宽 · 住宅 IP</span>'}<small class="lb-proto-meta">${p.node_name}</small><label>端口 <input id="lb_port_${p.key}" type="number" min="1" max="65535" value="${window.lbPortDirty[p.key]??p.port}" oninput="window.lbPortDirty['${p.key}']=this.value" style="width:84px"></label><button type="button" onclick="lbSetPort('${p.key}',${p.port})">改端口</button><button type="button" onclick="lbToggle('${p.key}')">切到${p.exit==='direct'?'家宽':'直连'}</button></div>`).join('') +
-    '<small>UDP 协议（Hy2/TUIC）经常 -1 多半是运营商对 UDP 限速/干扰：可把端口改 443（先在云控制台放行 UDP 443），改完客户端更新订阅。TCP 协议（AnyTLS/VLESS）不受 UDP 影响，延迟高时优先用。</small>';
+    (d.cf_port_notice?'<div class="lb-badge lb-yellow" style="display:block;margin:6px 0">'+d.cf_port_notice+'</div>':'') +
+    '<small>VMess WS（2086）与 VLESS HTTPUpgrade（2087）默认走 Cloudflare 代理端口，加橙云域名即可套 CF 优选。UDP 协议（Hy2/TUIC）经常 -1 多半是运营商对 UDP 限速/干扰：可把端口改 443（先在云控制台放行 UDP 443），改完客户端更新订阅。TCP 协议（AnyTLS/VLESS）不受 UDP 影响，延迟高时优先用。</small>';
   const sb=d.standby, rows=[];
   window.lbLineup={main:sb.main?sb.main.id:'',cold:sb.cold?sb.cold.id:'',
     pre:new Set((sb.pre_cold||[]).map(n=>n.id))};
@@ -7447,7 +7448,7 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "", "heartbeat_age_s": 0,
             }
             singbox_status = {
-                "name": "五协议节点层（sing-box 配置）",
+                "name": "六协议节点层（sing-box 配置）",
                 "status": "running",
                 "details": "Hy2 默认直连、其余家宽；kill-switch 已启用",
                 "error": "", "heartbeat_age_s": 0,

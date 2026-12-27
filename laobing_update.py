@@ -24,6 +24,31 @@ REQUIRED = ("vpngate_manager.py", "laobing_features.py", "laobing_tls_proxy.py",
             "laobing_singbox.py", "install.sh", "VERSION")
 SERVICES = ("laobing-panel", "laobing-singbox", "laobing-tls")
 
+# 匿名下载/更新计数：只发事件类型+版本号，不带 IP 以外任何用户信息、
+# 不带域名/面板地址；服务端只存累计数。LAOBING_NO_COUNTER=1 可关。
+COUNTER_URL = os.environ.get(
+    "LAOBING_COUNTER_URL", "https://laobing.loveyaogu.com/api/counter/hit")
+
+
+def counter_hit(event: str, version: str) -> None:
+    """后台打点，失败静默，绝不影响安装/更新主流程。"""
+    if os.environ.get("LAOBING_NO_COUNTER") == "1":
+        return
+    import threading
+
+    def _send():
+        try:
+            body = json.dumps({"event": event, "version": str(version)[:32]}).encode()
+            req = urllib.request.Request(
+                COUNTER_URL, data=body, method="POST",
+                headers={"Content-Type": "application/json",
+                         "User-Agent": "laobing-homeip-counter"})
+            urllib.request.urlopen(req, timeout=3).read()
+        except Exception:
+            pass
+
+    threading.Thread(target=_send, daemon=True).start()
+
 
 def _get(url: str, timeout: int = 20) -> bytes:
     req = urllib.request.Request(url, headers={
@@ -43,6 +68,7 @@ def current_build(data_dir: Path) -> dict[str, Any]:
 
 
 def check_main(data_dir: Path, version: str) -> dict[str, Any]:
+    counter_hit("update_check", version)
     payload = json.loads(_get(API_COMMIT).decode("utf-8"))
     sha = str(payload.get("sha") or "")
     if len(sha) != 40:
@@ -207,7 +233,15 @@ def apply_update(app_dir: Path, data_dir: Path, sha: str, ui_port: int = 8787) -
         _status(data_dir, "probing", sha[:7])
         latency = _probe_latency(ui_port)
         _status(data_dir, "done",
-                f"{sha[:7]} · 面板响应 {latency}ms" if latency else sha[:7])
+                (f"{sha[:7]} · 面板响应 {latency}ms" if latency else sha[:7])
+                + " · VMess/HTTPUpgrade 端口已迁 CF 口 2086/2087"
+                  "（受阻见面板提示），请更新订阅并在云控制台"
+                  "安全列表放行 TCP 2086/2087")
+        try:
+            counter_hit("update_apply",
+                        (app_dir / "VERSION").read_text(encoding="utf-8").strip())
+        except OSError:
+            counter_hit("update_apply", "unknown")
     except Exception as exc:
         _status(data_dir, "error", str(exc))
         raise

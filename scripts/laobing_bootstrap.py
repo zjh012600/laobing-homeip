@@ -89,7 +89,7 @@ def main():
         summary.update(first_run=True, username=username, password=password,
                        secret_path=cfg["secret_path"])
 
-    # 五协议 + 代理设置（借用自研功能层生成，口令随机）
+    # 六协议 + 代理设置（借用自研功能层生成，口令随机）
     import laobing_features as feat
     settings_file = data / feat.SETTINGS_NAME
     if not settings_file.exists():

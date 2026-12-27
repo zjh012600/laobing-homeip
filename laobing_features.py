@@ -1,6 +1,6 @@
 """云上老兵 · 家宽版新增功能层（独立实现，GPL-3.0）。
 
-合并进上游面板的功能：五协议管理、订阅/二维码、出口状态卡、
+合并进上游面板的功能：六协议管理、订阅/二维码、出口状态卡、
 kill-switch 明示、系统状态、节点池三档数字、首发阵容、代理设置页。
 只借鉴同类产品的功能思路，代码与文案全部自写。
 """
@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import threading
 import time
@@ -50,6 +51,32 @@ def default_proxy_settings():
     }
 
 
+def _port_free(port):
+    """迁移前查占用：能绑 0.0.0.0:port 才算空闲（sing-box 旧端口不影响）。"""
+    try:
+        with socket.socket() as sk:
+            sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sk.bind(("0.0.0.0", int(port)))
+        return True
+    except OSError:
+        return False
+
+
+def cf_port_notice_text(notices):
+    if not notices:
+        return ""
+    parts = []
+    for n in notices:
+        name = dict((k, nm) for k, nm, _, _ in sg.PROTOCOLS)[n["key"]]
+        if n["ok"]:
+            parts.append(f"{name} 端口已迁 {n['from']}→{n['to']}（CF 可用端口）")
+        else:
+            parts.append(f"{name} 未迁到 {n['to']}：{n['reason']}，保留 {n['from']}")
+    return ("；".join(parts)
+            + "。订阅链接已变，请在客户端更新订阅；云控制台安全列表"
+              "记得放行 TCP 2086/2087。")
+
+
 def load_settings(data_dir: Path):
     f = data_dir / SETTINGS_NAME
     with _lock:
@@ -71,6 +98,16 @@ def load_settings(data_dir: Path):
                     dirty = True
                 # 协议迁移：补齐字段。SOCKS5 入站保留生成（手动可用），
                 # 只是不进订阅链接/短链/Clash，面板协议列表也不展示。
+                # CF 端口迁移：存量旧默认（vmess 21002/httpupgrade 缺失或
+                # 21007）自动迁 2086/2087；手动改过的端口不动；被占保留旧值。
+                # 只在确有迁移/受阻时记提示，之后端口已是新值不再重复触发；
+                # 受阻时记 attempted 防每次加载反复绑端口探测，面板改端口
+                # 或下次更新后可再试（删 cf_port_migration 字段即重试）。
+                if not s.get("cf_port_migration"):
+                    notices = sg.migrate_cf_ports(s, _port_free)
+                    if notices:
+                        s["cf_port_migration"] = notices
+                        dirty = True
                 for k, _n, dflt_exit, dflt_port in sg.PROTOCOLS:
                     for field, val in (("exits", dflt_exit), ("ports", dflt_port),
                                        ("enabled", True)):
@@ -1206,6 +1243,7 @@ def status_payload(data_dir: Path, nodes, state):
                       for k, name, _, _ in sg.PROTOCOLS if k != "socks"],
         "proxy_settings": {**s["proxy"],
                            "socks_password_set": bool(s["proxy"].get("socks_password"))},
+        "cf_port_notice": cf_port_notice_text(s.get("cf_port_migration") or []),
         "subscription_base64": sg.subscription_base64(s),
         "socks_link": sg.socks_link(s),
         "subscription_path": f"/s/{s['subscription_token']}",

@@ -286,7 +286,7 @@ WantedBy=multi-user.target
 EOF
 cat > "$UNIT_DIR/laobing-singbox.service" <<EOF
 [Unit]
-Description=云上老兵 · 家宽版 五协议节点 (sing-box)
+Description=云上老兵 · 家宽版 六协议节点 (sing-box)
 After=laobing-panel.service
 [Service]
 Environment=GOMEMLIMIT=64MiB
@@ -341,8 +341,8 @@ else
 fi
 
 # ---------- 8. 防火墙：只开需要的端口，绝不 flush ----------
-PORTS_TCP="80 $PANEL_PORT 21001 21002 21005 21006"  # 80=ACME证书验证/续期
-PORTS_UDP="443 21004"
+PORTS_TCP="80 $PANEL_PORT 21001 2086 2087 21005 21006"  # 2086/2087=VMess/HTTPUpgrade 的 CF 代理端口，装完即可套 CF  # 80=ACME证书验证/续期
+PORTS_UDP="443 21004"  # Hy2 默认 UDP 443 抗跨境 QoS
 if [ "$DRY_RUN" = "1" ]; then
   say "(dry-run) 将放行 TCP $PORTS_TCP / UDP $PORTS_UDP（不 flush 现有规则）"
 elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
@@ -426,7 +426,7 @@ if b.get("seed"):
     s = b["seed"]
     print(f"  种子池   : 总池 {s['total']} / {s['countries']} 国（后台懒探测验证中）")
 print("  订阅     : 登录面板后在「订阅」区复制/扫码（本地生成，不走第三方）")
-print("  节点     : Hysteria2 直连极速，其余四协议走家宽住宅 IP")
+print("  节点     : Hysteria2 与 VLESS HTTPUpgrade 直连极速，其余四协议走家宽住宅 IP")
 PYEOF
 case "$CERT_RESULT" in
   domain) say "证书：域名 ACME（90天，timer自动续）" ;;
@@ -434,4 +434,11 @@ case "$CERT_RESULT" in
   *) warn "证书：自签（浏览器提示不安全点继续；放行80后重跑可换正规证书）" ;;
 esac
 warn "云厂商控制台安全列表记得放行 TCP $PORTS_TCP / UDP $PORTS_UDP"
+# 匿名安装计数：只发事件类型+版本号，不带域名/IP/面板地址；
+# LAOBING_NO_COUNTER=1 可关。失败静默，不影响安装结果。
+if [ "$DRY_RUN" != "1" ] && [ "${LAOBING_NO_COUNTER:-}" != "1" ]; then
+  curl -s --max-time 3 -X POST -H 'Content-Type: application/json' \
+    -d "{\"event\":\"install\",\"version\":\"$LAOBING_VERSION\"}" \
+    "${LAOBING_COUNTER_URL:-https://laobing.loveyaogu.com/api/counter/hit}" >/dev/null 2>&1 || true
+fi
 [ "$DRY_RUN" = "1" ] && say "dry-run 结束：未改系统服务/防火墙，产物在 $HOME_DIR"
