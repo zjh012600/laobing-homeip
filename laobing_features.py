@@ -118,6 +118,8 @@ def load_settings(data_dir: Path):
                         s.setdefault(field, {})
                         if k not in s[field]:
                             s[field][k] = val; dirty = True
+                s.setdefault("cf_preferred_domain", "")
+                s.setdefault("cf_preferred_httpupgrade", False)
                 if not s.get("socks_username"):
                     s["socks_username"] = "laobing"; dirty = True
                 if not str(s.get("socks_password") or "").isalnum():
@@ -1248,6 +1250,9 @@ def status_payload(data_dir: Path, nodes, state):
         "proxy_settings": {**s["proxy"],
                            "socks_password_set": bool(s["proxy"].get("socks_password"))},
         "cf_port_notice": cf_port_notice_text(s.get("cf_port_migration") or []),
+        "cf_preferred": {
+            "domain": sg.cf_preferred_domain(s),
+            "httpupgrade": bool(s.get("cf_preferred_httpupgrade"))},
         "subscription_base64": sg.subscription_base64(s),
         "socks_link": sg.socks_link(s),
         "subscription_path": f"/s/{s['subscription_token']}",
@@ -1337,6 +1342,127 @@ def pick_country_node(nodes, state, country_code, blacklist=()):
         if n.get("id") != active_id:
             return n
     return cands[0]
+
+
+# ---- Cloudflare 优选域名（面板预填根治）----
+# 用户填自己域名下指向本机、已开橙云的那条，订阅自动带 lb1–lb8
+# 优选节点；双端克隆时填的域名也经 /app 接口写回这里，只写这一项。
+
+_CF_DOMAIN_RE = re.compile(
+    r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
+# Cloudflare 官方公布的 IPv4 段（https://www.cloudflare.com/ips-v4）
+_CF_IPV4_NETS = (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22",
+    "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
+    "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22",
+    "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22")
+_CF_IPV6_NETS = (
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
+    "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29",
+    "2c0f:f248::/32")
+
+
+def normalize_cf_domain(raw) -> str:
+    """收拾用户粘贴的域名：容忍 https://、端口、路径、尾巴的点。"""
+    s = str(raw or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        if s.startswith(prefix):
+            s = s[len(prefix):]
+    s = re.split(r"[/?#]", s, maxsplit=1)[0]
+    if ":" in s:
+        s = s.rsplit(":", 1)[0]
+    return s.strip(". ")
+
+
+def valid_cf_domain(domain: str) -> bool:
+    return bool(domain) and len(domain) <= 253 and \
+        bool(_CF_DOMAIN_RE.fullmatch(domain))
+
+
+def mask_cf_domain(domain: str) -> str:
+    """域名进日志前打码：cf.example.com -> c***.com，不留明文全量。"""
+    d = normalize_cf_domain(domain)
+    if not d:
+        return "***"
+    parts = d.split(".")
+    return f"{parts[0][:1]}***.{parts[-1]}"
+
+
+def _resolve_ips(domain: str):
+    return [info[4][0] for info in
+            socket.getaddrinfo(domain, None, proto=socket.IPPROTO_TCP)]
+
+
+def check_cf_domain(domain: str, resolver=None, timeout: float = 3.0) -> str:
+    """验证域名解析是否落进 Cloudflare 段。
+
+    返回 ok / not_cf / unresolved。解析放线程里限时，面板保存
+    不被慢 DNS 卡住；验证不过只提醒、不拦保存（刚开橙云可能
+    还在生效、面板机 DNS 也可能不准，拦死反而误伤）。"""
+    import ipaddress
+    nets = [ipaddress.ip_network(n)
+            for n in _CF_IPV4_NETS + _CF_IPV6_NETS]
+    result = {}
+
+    def run():
+        try:
+            result["ips"] = (resolver or _resolve_ips)(domain)
+        except Exception:
+            result["ips"] = []
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout)
+    ips = result.get("ips") or []
+    if not ips:
+        return "unresolved"
+    for raw in ips:
+        try:
+            ip = ipaddress.ip_address(raw)
+        except ValueError:
+            continue
+        if any(ip.version == net.version and ip in net for net in nets):
+            return "ok"
+    return "not_cf"
+
+
+_CF_CHECK_WARNINGS = {
+    "not_cf": "提醒：这个域名现在解析到的地址不像 Cloudflare 的，"
+              "多半橙色云朵还没打开。已先保存，优选节点要等橙云"
+              "生效后才能连；原有节点不受影响。",
+    "unresolved": "提醒：这个域名现在还解析不到地址，可能刚建好"
+                  "还没生效。已先保存，生效后客户端更新订阅即可；"
+                  "原有节点不受影响。",
+}
+
+
+def set_cf_preferred_domain(data_dir: Path, raw_domain,
+                            httpupgrade=None, resolver=None,
+                            check: bool = True) -> dict:
+    """保存/清空优选域名（面板设置与双端写回共用，只动这一项）。
+
+    空字符串=清空；格式不对抛 ValueError（大白话）；解析验证
+    不过允许保存并带 warning。httpupgrade=None 时不改开关
+    （双端写回只写域名，不越权翻面板开关）；check=False 时
+    不做解析验证（写回时客户端已真连验证，面板 DNS 不准别误拦）。"""
+    domain = normalize_cf_domain(raw_domain)
+    if domain and not valid_cf_domain(domain):
+        raise ValueError("域名格式不对，填你自己域名下指向这台服务器、"
+                         "在 Cloudflare 开了橙色云朵的那条，"
+                         "比如 cf.example.com")
+    s = load_settings(data_dir)
+    s["cf_preferred_domain"] = domain
+    if httpupgrade is not None:
+        s["cf_preferred_httpupgrade"] = bool(httpupgrade)
+    save_settings(data_dir, s)
+    warning = ""
+    if domain and check:
+        warning = _CF_CHECK_WARNINGS.get(
+            check_cf_domain(domain, resolver=resolver), "")
+    return {"domain": domain,
+            "httpupgrade": bool(s.get("cf_preferred_httpupgrade")),
+            "warning": warning}
 
 
 def rotate_subscription_token(data_dir: Path):

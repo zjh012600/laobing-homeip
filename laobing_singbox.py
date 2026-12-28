@@ -8,6 +8,7 @@
 """
 import base64
 import json
+import re
 import secrets
 import string
 import urllib.parse
@@ -29,6 +30,50 @@ EXIT_LABEL = {"direct": "直连极速", "home": "家宽"}
 # 能套 CF 的两条协议默认走 CF 代理端口（VMess 明文 WS=2086 HTTP 口、
 # HTTPUpgrade TLS=2087 HTTPS 口），装完加橙云域名即可套优选，不用改端口。
 OLD_CF_DEFAULT_PORTS = {"vmess": 21002, "httpupgrade": 21007}
+
+# 老兵优选入口 lb1–lb8（灰云 CNAME 大站借 Anycast 落近 colo）。
+# 面板填了用户自己的橙云域名后，订阅自动带优选节点：地址换 lbX、
+# Host/SNI=用户橙云域名回自己源站，出口不变。只公开 lb 入口，
+# 用户源站域名只进他自己的订阅。
+PREFERRED_HOSTS = [f"lb{i}.nishuonishuo.ccwu.cc" for i in range(1, 9)]
+# Cloudflare 代理端口：优选节点端口须落在这两组里 CF 才转发；
+# 用户把入站改成组内其它端口时跟随，改到组外回落默认 2086/2087。
+CF_HTTP_PORTS = {80, 8080, 8880, 2052, 2082, 2086, 2095}
+CF_HTTPS_PORTS = {443, 2053, 2083, 2087, 2096, 8443}
+_DOMAIN_RE = re.compile(
+    r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
+    r"(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+")
+
+
+def cf_preferred_domain(s):
+    """设置里的橙云域名，格式不对一律当没填（订阅保持原样不炸）。"""
+    d = str(s.get("cf_preferred_domain") or "").strip().lower()
+    if len(d) > 253 or any(len(p) > 63 for p in d.split(".")):
+        return ""
+    return d if _DOMAIN_RE.fullmatch(d) else ""
+
+
+def _preferred_port(s, key, cf_ports, default):
+    try:
+        port = int(s["ports"].get(key, default))
+    except (TypeError, ValueError):
+        return default
+    return port if port in cf_ports else default
+
+
+def preferred_node_names(s):
+    """订阅里将出现的优选节点名（与双端克隆命名一致，防重复生成）。"""
+    if not cf_preferred_domain(s):
+        return []
+    names = []
+    if s["enabled"].get("vmess", True):
+        names += [f"{node_name('vmess', s)} · 优选 lb{i}"
+                  for i in range(1, 9)]
+    if s.get("cf_preferred_httpupgrade") and \
+            s["enabled"].get("httpupgrade", True):
+        names += [f"{node_name('httpupgrade', s)} · 优选 lb{i}"
+                  for i in range(1, 9)]
+    return names
 
 
 def migrate_cf_ports(s, port_free=lambda port: True):
@@ -121,6 +166,10 @@ def default_settings(host="YOUR_SERVER_IP"):
         "exits": {k: d for k, _, d, _ in PROTOCOLS},
         "ports": {k: p for k, _, _, p in PROTOCOLS},
         "enabled": {k: True for k, _, _, _ in PROTOCOLS},
+        # Cloudflare 优选域名（可选）：填了订阅自动带 lb1–lb8 优选节点，
+        # 不填订阅与原来完全一致。HTTPUpgrade 优选默认关（防列表翻倍）。
+        "cf_preferred_domain": "",
+        "cf_preferred_httpupgrade": False,
     }
 
 
@@ -283,6 +332,28 @@ def share_links(s):
             f"vless://{u}@{tls_host}:{s['ports'].get('httpupgrade', 2087)}"
             f"?encryption=none&{q}&type=httpupgrade&host={tls_sni}"
             f"&path=%2Fhttpupgrade#{node_name('httpupgrade', s)}")
+    # 优选节点排在原有节点之后：没填域名时 links 与原来逐字一致。
+    domain = cf_preferred_domain(s)
+    if domain and s["enabled"].get("vmess", True):
+        port = _preferred_port(s, "vmess", CF_HTTP_PORTS, 2086)
+        for i, addr in enumerate(PREFERRED_HOSTS, 1):
+            vm = {"v": "2",
+                  "ps": f"{node_name('vmess', s)} · 优选 lb{i}",
+                  "add": addr, "port": str(port), "id": u, "aid": "0",
+                  "scy": "auto", "net": "ws", "type": "none",
+                  "host": domain, "path": "/vmess", "tls": "", "sni": ""}
+            links[f"vmess_pref_lb{i}"] = "vmess://" + base64.b64encode(
+                json.dumps(vm).encode()).decode()
+    if domain and s.get("cf_preferred_httpupgrade") and \
+            s["enabled"].get("httpupgrade", True):
+        # 经 CF 时证书是 CF 的（覆盖用户橙云域名），不带 insecure/指纹。
+        port = _preferred_port(s, "httpupgrade", CF_HTTPS_PORTS, 2087)
+        for i, addr in enumerate(PREFERRED_HOSTS, 1):
+            links[f"httpupgrade_pref_lb{i}"] = (
+                f"vless://{u}@{addr}:{port}?encryption=none"
+                f"&security=tls&sni={domain}&fp=chrome&alpn=http/1.1"
+                f"&type=httpupgrade&host={domain}&path=%2Fhttpupgrade"
+                f"#{node_name('httpupgrade', s)} · 优选 lb{i}")
     return links
 
 
@@ -356,8 +427,34 @@ def clash_yaml(s):
             lines.append(f"    fingerprint: {s['tls_pin_sha256']}")
         elif tls_insecure:
             lines.append("    skip-cert-verify: true")
+    domain = cf_preferred_domain(s)
+    if domain and s["enabled"].get("vmess", True):
+        port = _preferred_port(s, "vmess", CF_HTTP_PORTS, 2086)
+        for i, addr in enumerate(PREFERRED_HOSTS, 1):
+            lines += [f"  - name: {node_name('vmess', s)} · 优选 lb{i}",
+                      "    type: vmess", f"    server: {addr}",
+                      f"    port: {port}", f"    uuid: {u}",
+                      "    alterId: 0", "    cipher: auto",
+                      "    network: ws", "    ws-opts:",
+                      "      path: /vmess", "      headers:",
+                      f"        Host: {domain}"]
+    if domain and s.get("cf_preferred_httpupgrade") and \
+            s["enabled"].get("httpupgrade", True):
+        port = _preferred_port(s, "httpupgrade", CF_HTTPS_PORTS, 2087)
+        for i, addr in enumerate(PREFERRED_HOSTS, 1):
+            lines += [f"  - name: {node_name('httpupgrade', s)} · 优选 lb{i}",
+                      "    type: vless", f"    server: {addr}",
+                      f"    port: {port}", f"    uuid: {u}",
+                      "    network: ws", "    tls: true", "    udp: true",
+                      f"    servername: {domain}",
+                      "    alpn: [http/1.1]",
+                      "    client-fingerprint: chrome", "    ws-opts:",
+                      "      path: /httpupgrade",
+                      "      v2ray-http-upgrade: true",
+                      "      headers:", f"        Host: {domain}"]
     names = [node_name(k, s) for k, _, _, _ in PROTOCOLS
              if k != "socks" and s["enabled"].get(k, True)]
+    names += preferred_node_names(s)
     lines += ["proxy-groups:", "  - name: 云上老兵", "    type: select",
               "    proxies:"] + [f"      - {n}" for n in names]
     lines += ["rules:", "  - MATCH,云上老兵"]

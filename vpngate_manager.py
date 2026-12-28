@@ -4728,6 +4728,16 @@ INDEX_HTML = r"""<!doctype html>
       <h3 style="margin:0">订阅（本地生成，一键直达）</h3>
       <button type="button" onclick="lbCopy('lb_sub_url',this)">复制订阅链接</button>
     </div>
+    <div style="margin-top:12px;padding:12px;border:1px solid #c9def5;border-radius:10px;background:#f2f8ff">
+      <b>Cloudflare 优选域名（可选）</b>
+      <p style="margin:6px 0;line-height:1.7"><small>填你自己域名下指向这台服务器、在 Cloudflare 开了橙色云朵的那条（比如 cf.example.com）。填好保存后，订阅里会自动多出 8 条优选节点（lb1–lb8），手机和电脑更新订阅就能直接用，不用再手动改。不填不影响现有节点；清空保存即去掉优选节点。</small></p>
+      <span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input id="lb_cf_domain" placeholder="cf.example.com" style="flex:1;min-width:200px" oninput="window.lbCfDirty=true">
+        <label style="display:flex;gap:4px;align-items:center"><input id="lb_cf_httpupgrade" type="checkbox" onchange="window.lbCfDirty=true"> VLESS HTTPUpgrade 也生成优选（再多 8 条）</label>
+        <button type="button" onclick="lbSaveCfDomain()">保存</button>
+      </span>
+      <small id="lb_cf_status" style="display:block;margin-top:6px"></small>
+    </div>
     <label style="display:block;margin-top:10px">订阅短链（通用）
       <span style="display:flex;gap:8px;margin-top:4px">
         <input id="lb_sub_url" readonly style="flex:1;min-width:0">
@@ -4941,6 +4951,14 @@ async function lbLoad(poll){
   document.getElementById('lb_manual_list').innerHTML=(d.manual_nodes||[]).length?
     d.manual_nodes.map(n=>`<div class="lb-manual-row">${lbFlag(n.country_code)}<b>${n.proto}</b><span class="lb-sb-ip">${n.host}:${n.port} ${n.remark||''}</span><span class="lb-badge lb-yellow">待检测</span><button type="button" onclick="lbManualDelete('${n.id}')">删除</button></div>`).join('')
     :'<small>暂无手动节点</small>';
+  // 优选域名输入框：轮询重渲染不刷掉用户正在填的内容
+  if(!window.lbCfDirty && d.cf_preferred){
+    document.getElementById('lb_cf_domain').value=d.cf_preferred.domain||'';
+    document.getElementById('lb_cf_httpupgrade').checked=!!d.cf_preferred.httpupgrade;
+    document.getElementById('lb_cf_status').textContent=d.cf_preferred.domain
+      ?'已保存，订阅里已带优选节点，客户端更新订阅后出现。'
+      :'还没填，订阅里没有优选节点（现有节点照常）。';
+  }
   document.getElementById('lb_sub').value=d.subscription_base64;
   document.getElementById('lb_socks_link').value=d.socks_link||'';
   const subUrl=location.origin+(d.subscription_path||'');
@@ -4965,6 +4983,19 @@ async function lbRotateSub(){
   lbLoad();
 }
 async function lbToggle(k){ await fetch('api/laobing/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({proto:k})}); lbLoad(); }
+async function lbSaveCfDomain(){
+  const domain=document.getElementById('lb_cf_domain').value.trim();
+  const httpupgrade=document.getElementById('lb_cf_httpupgrade').checked;
+  const r=await fetch('api/laobing/cf_domain',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({domain,httpupgrade})});
+  const d=await r.json().catch(()=>({}));
+  if(d.ok){
+    window.lbCfDirty=false;
+    alert(d.domain
+      ?('已保存，订阅里已带优选节点，客户端更新订阅后出现。'+(d.warning?'\n'+d.warning:''))
+      :'已清空，订阅里的优选节点已去掉，客户端更新订阅后消失。');
+  }else alert('保存失败：'+(d.error||r.status));
+  lbLoad();
+}
 async function lbSetPort(k,cur){
   const port=+document.getElementById('lb_port_'+k).value;
   if(port===cur){ alert('端口没变化（还是 '+cur+'），先把输入框改成新端口再点改端口'); return; }
@@ -6921,7 +6952,8 @@ _app_switch_state: dict[str, Any] = {"status": "idle", "node_id": "",
 
 
 def _app_api_allowed(address: str, kind: str) -> bool:
-    limit, window = (6, 60) if kind == "switch" else (60, 60)
+    limit, window = {"switch": (6, 60), "cf_domain": (10, 60)}.get(
+        kind, (60, 60))
     now = time.monotonic()
     key = f"{kind}:{address}"
     with lock:
@@ -7145,6 +7177,36 @@ class Handler(BaseHTTPRequestHandler):
         payload = lb.app_exit_payload(DATA_DIR, read_nodes(), get_state())
         payload["switch"] = dict(_app_switch_state)
         self.send_json(payload)
+
+    def _handle_app_cf_domain(self, token: str) -> None:
+        # 双端写回优选域名 /app/<token>/cf-domain：{"domain": "..."}
+        # 成功 {"ok": true}（与 Windows/安卓已实现格式对齐）。
+        # 只写域名这一项，不翻 HTTPUpgrade 开关、不动其它配置；
+        # 清空只能在面板里做，写回空域名按格式错拒。
+        if not self._app_api_token_ok(token):
+            self.send_json({"ok": False, "error": "not found"},
+                           HTTPStatus.NOT_FOUND)
+            return
+        if not _app_api_allowed(self.client_address[0], "cf_domain"):
+            self.send_json({"ok": False, "error": "请求太频繁，稍后再试"},
+                           HTTPStatus.TOO_MANY_REQUESTS)
+            return
+        try:
+            payload = self.read_json_body()
+        except Exception as exc:
+            self.send_json({"ok": False, "error": str(exc)},
+                           HTTPStatus.BAD_REQUEST)
+            return
+        domain = lb.normalize_cf_domain(payload.get("domain"))
+        if not lb.valid_cf_domain(domain):
+            self.send_json({"ok": False, "error": "域名格式不对"},
+                           HTTPStatus.BAD_REQUEST)
+            return
+        lb.set_cf_preferred_domain(DATA_DIR, domain, check=False)
+        log_to_json("INFO", "App",
+                    "App 写回 Cloudflare 优选域名: "
+                    + lb.mask_cf_domain(domain))
+        self.send_json({"ok": True})
 
     def _handle_app_switch(self, token: str) -> None:
         # App 切换出口节点：{node_id} 点节点切，或 {country:"JP"} 按国家换。
@@ -7524,6 +7586,12 @@ class Handler(BaseHTTPRequestHandler):
         if _m:
             self._handle_app_switch(_m.group(1))
             return
+        # 双端写回优选域名 /app/<token>/cf-domain（同上鉴权）
+        _m = re.fullmatch(r"/app/([A-Za-z0-9_-]{16,64})/cf-domain/?",
+                          urllib.parse.urlsplit(self.path).path)
+        if _m:
+            self._handle_app_cf_domain(_m.group(1))
+            return
         effective_path = self.validate_path()
         if effective_path == "": return
         
@@ -7639,6 +7707,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, "updating_to": info["latest_commit_short"]})
             except Exception as exc:
                 self.send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_GATEWAY)
+            return
+        if effective_path == "/api/laobing/cf_domain":
+            try:
+                payload = self.read_json_body()
+                result = lb.set_cf_preferred_domain(
+                    DATA_DIR, payload.get("domain"),
+                    httpupgrade=bool(payload.get("httpupgrade")))
+                self.send_json({"ok": True, **result})
+            except ValueError as exc:
+                self.send_json({"ok": False, "error": str(exc)},
+                               HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                self.send_json({"ok": False, "error": str(exc)},
+                               HTTPStatus.INTERNAL_SERVER_ERROR)
             return
         if effective_path == "/api/laobing/settings":
             try:
